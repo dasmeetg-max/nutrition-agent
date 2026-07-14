@@ -1,0 +1,12 @@
+# Secrets - never commit these
+.env
+
+# Python virtual environment
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Leftover from an earlier experiment (vector DB), harmless to ignore either way
+chroma_db/
