@@ -21,13 +21,12 @@ Everything else - the pile itself, the loop, MCP, the refinement flow
 import asyncio
 import json
 import os
-import sys
 import time
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
 
 load_dotenv()
 
@@ -92,10 +91,32 @@ def log_response_metadata(response):
 # ---------------------------------------------------------------------
 
 def convert_schema_types(schema: dict) -> dict:
+    """
+    WHY this changed: MCP tool schemas are full JSON Schema, which
+    supports many keywords Gemini's Schema format doesn't accept -
+    "const" is the one that just broke (Tavily's remote server schema
+    includes it on a "topic" field), but JSON Schema also has "default",
+    "additionalProperties", "$schema", and others documented to cause
+    the same "extra_forbidden" error. Rather than fixing these one at
+    a time as each one breaks a different tool, this uses an ALLOWLIST:
+    only fields we know Gemini accepts get copied over; anything else
+    is silently dropped, recursively.
+    """
     if not isinstance(schema, dict):
         return schema
+
+    ALLOWED_KEYS = {
+        "type", "format", "description", "nullable", "enum",
+        "properties", "required", "items",
+        "minItems", "maxItems", "minimum", "maximum",
+        "minLength", "maxLength", "pattern",
+    }
+
     converted = {}
     for key, value in schema.items():
+        if key not in ALLOWED_KEYS:
+            continue  # drop anything Gemini doesn't recognize
+
         if key == "type" and isinstance(value, str):
             converted[key] = value.upper()
         elif key == "properties" and isinstance(value, dict):
@@ -222,22 +243,15 @@ async def main():
 
     ingredients = input("What ingredients do you have? ")
 
-    if sys.platform == "win32":
-        command = "cmd"
-        args = ["/c", "npx", "-y", "tavily-mcp@latest"]
-    else:
-        command = "npx"
-        args = ["-y", "tavily-mcp@latest"]
-
-    server_params = StdioServerParameters(
-        command=command,
-        args=args,
-        env={**os.environ, "TAVILY_API_KEY": os.environ["TAVILY_API_KEY"]},
-    )
+    # WHY this changed: no more local subprocess at all - the API key
+    # goes in the URL's query string instead of an env var handed to a
+    # process. This is what eliminates every Windows npx/.cmd/PATH
+    # issue we debugged earlier - there's no subprocess left to launch.
+    tavily_url = f"https://mcp.tavily.com/mcp/?tavilyApiKey={os.environ['TAVILY_API_KEY']}"
 
     gemini_client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
-    async with stdio_client(server_params) as (read_stream, write_stream):
+    async with streamablehttp_client(tavily_url) as (read_stream, write_stream, _):
         async with ClientSession(read_stream, write_stream) as session:
             await session.initialize()
 
